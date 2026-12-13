@@ -126,6 +126,40 @@ async function viaTMDB(svc) {
 // Shows a service carries but its data source leaves out; added by title (still checked as UK-made, resolved through TMDB).
 const EXTRAS = { itvx: ['Coronation Street'] };
 
+// ---- Christmas -----------------------------------------------------------------------------------------------------------------
+// A "Christmas" genre in each catalog, only from mid-November to 6 January. A show gets it when the platform's own Christmas
+// collection lists it (BBC iPlayer, U&Dave) or when its TMDB specials include a Christmas episode (all four services).
+const XMAS = /christmas|xmas|festive/i;
+const now = new Date(), mon = now.getUTCMonth(), day = now.getUTCDate();
+const IN_SEASON = (mon === 10 && day >= 15) || mon === 11 || (mon === 0 && day <= 6);
+// BBC: every collection row on iplayer/browse/christmas, read through iPlayer's own JSON feed. Returns [{ title, episode }].
+async function xmasBBC() {
+  const html = await page('https://www.bbc.co.uk/iplayer/browse/christmas');
+  const groups = [...new Set([...(html || '').matchAll(/\\"urn\\":\\"([a-z0-9]{8})\\",\\"title\\"/g)].map((m) => m[1]))];
+  const out = [];
+  for (const g of groups) {
+    const json = await page(`https://ibl.api.bbc.co.uk/ibl/v1/groups/${g}/episodes?per_page=200&rights=web&availability=available`);
+    for (const e of (json && JSON.parse(json).group_episodes?.elements) || []) if (e.title) out.push({ title: e.title, episode: e.subtitle || '' });
+  }
+  return out;
+}
+// U&Dave: collections linked from the home page whose name says Christmas. Items are often "Show 1998 Special: Episode".
+async function xmasU() {
+  const home = await page('https://u.co.uk/');
+  const slugs = [...new Set([...(home || '').matchAll(/href="\/collections\/([^"]+)"/g)].map((m) => m[1]).filter((s) => XMAS.test(s)))];
+  const out = [];
+  for (const s of slugs) {
+    const html = await page('https://u.co.uk/collections/' + s);
+    for (const m of (html || '').matchAll(/href="\/shows\/[^"\/]+\/watch-online">([^<]+)</g)) {
+      const t = unesc(m[1]);
+      out.push({ title: t, episode: '' }, { title: t.split(/: | - /)[0].replace(/^classic |\b(19|20)\d\d\b|\b(christmas |xmas )?special\b/gi, '').trim(), episode: t });
+    }
+  }
+  return out;
+}
+const xmasSources = { bbc: xmasBBC, udave: xmasU };
+const xmasBy = {};                                          // service id -> Map(TMDB id -> Christmas episode names)
+
 const sources = { bbc: scrapeBBC, ch4: scrapeC4, udave: scrapeU };
 const perService = {};
 for (const svc of SERVICES) {
@@ -143,6 +177,19 @@ for (const svc of SERVICES) {
     const h = await resolveTitle(t);
     if (h && !shows.some((x) => x.id === h.id)) shows.push(h); else if (!h) console.log(`EXTRAS: could not find "${t}" on TMDB`);
   }
+  if (IN_SEASON && xmasSources[svc.id]) {
+    // shortcut: a failed Christmas scrape only logs, so the weekly build still ships; the genre then relies on TMDB specials
+    const items = await xmasSources[svc.id]().catch((e) => (console.log(`${svc.name} Christmas: ${e.message}`), []));
+    const hits = await pool(items, 8, (it) => resolveTitle(it.title));
+    const found = (xmasBy[svc.id] = new Map());
+    items.forEach((it, i) => {
+      const h = hits[i]; if (!h) return;
+      if (!shows.some((x) => x.id === h.id)) shows.push(h);       // on the platform's Christmas page, so it is on the platform
+      if (!found.has(h.id)) found.set(h.id, []);
+      if (it.episode && norm(it.episode) !== norm(h.name)) found.get(h.id).push(it.episode);
+    });
+    console.log(`${svc.name} Christmas: ${items.length} items, ${found.size} shows matched`);
+  }
   perService[svc.id] = shows;
 }
 const canon = new Map();                                    // one object per show, shared by every service it is on
@@ -151,7 +198,7 @@ const everything = [...canon.values()];
 await pool(everything, 8, async (s) => { s.imdb = await imdbOf(s.id); });
 // newest episode first: shows still on air come before ones that ended long ago
 await pool(everything, 8, async (s) => {
-  const d = await api(`/tv/${s.id}?language=en-GB`);
+  const d = await api(`/tv/${s.id}?language=en-GB${IN_SEASON ? '&append_to_response=season/0' : ''}`);
   if (!d) {                                                // gone from TMDB: drop it now, re-search the title next run
     console.log(`TMDB: show ${s.id} "${s.name}" no longer exists, skipped`);
     s.imdb = null;
@@ -159,6 +206,7 @@ await pool(everything, 8, async (s) => {
     return;
   }
   s.latest = [d.last_episode_to_air?.air_date, d.last_air_date, d.first_air_date].filter(Boolean).sort().pop() || '';
+  s.xmasSpecials = (d['season/0']?.episodes || []).filter((e) => XMAS.test(e.name)).map((e) => `Specials ${e.episode_number}: ${e.name}`);
 });
 fs.writeFileSync(titleFile, JSON.stringify(titleCache));
 
@@ -177,6 +225,7 @@ for (const svc of SERVICES) {
   const shows = list.filter((s) => s.imdb).map((s) => ({
     meta: { id: s.imdb, type: 'series', name: s.name, releaseInfo: (s.first_air_date || '').slice(0, 4), poster: `https://images.metahub.space/poster/medium/${s.imdb}/img` },
     genres: tidyGenres([...new Set((s.genre_ids || []).map((g) => CATEGORY[g]).filter(Boolean))]),
+    xmas: xmasBy[svc.id]?.has(s.id) || s.xmasSpecials?.length ? [...new Set([...(xmasBy[svc.id]?.get(s.id) || []), ...(s.xmasSpecials || [])])] : null,
   }));
   const genres = Object.values(CATEGORY).filter((g, i, a) => a.indexOf(g) === i).filter((g) => shows.some((s) => s.genres.includes(g)));
   genres.forEach((g) => allGenres.add(g));
@@ -189,10 +238,16 @@ for (const svc of SERVICES) {
   };
   emit('', shows);
   for (const g of genres) emit('genre=' + g, shows.filter((s) => s.genres.includes(g)));
+  // Christmas goes first in the genre menu; the Discover side panel names the Christmas episodes, so they are easy to find in the show
+  const xmasShows = shows.filter((s) => s.xmas);
+  if (xmasShows.length) {
+    genres.unshift('Christmas');
+    emit('genre=Christmas', xmasShows.map((s) => ({ meta: { ...s.meta, description: s.xmas.length ? 'Christmas episodes: ' + s.xmas.slice(0, 8).join(' · ') : undefined } })));
+  }
   // Stremio also requests /catalog/series/<id>.json for the plain list
   write(`catalog/series/${svc.id}.json`, { metas: shows.slice(0, PAGE).map((s) => s.meta) });
   manifestCatalogs.push({ type: 'series', id: svc.id, name: svc.name, extra: [{ name: 'genre', options: genres, isRequired: false }, { name: 'skip', isRequired: false }], genres, extraSupported: ['genre', 'skip'] });
-  report.push(`${svc.name}: ${shows.length} shows (${list.length - shows.length} without an IMDb id skipped)`);
+  report.push(`${svc.name}: ${shows.length} shows, ${xmasShows.length} Christmas (${list.length - shows.length} without an IMDb id skipped)`);
 }
 fs.writeFileSync(cacheFile, JSON.stringify(cache, null, 0));
 // 1.2.x: the patch number goes up by one on every build, so Stremio never keeps serving a cached manifest

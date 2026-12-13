@@ -21,7 +21,7 @@ https://hertn.github.io/uk-tv-list/manifest.json
 
 ## Use
 
-Open **Discover**, choose **Series**, then pick a catalog from the dropdown: **BBC iPlayer**, **ITVX**, **Channel 4** or **U&Dave**. Each one has a genre filter (Crime & Mystery, Drama, Comedy, Soaps, Sci-Fi & Fantasy, Documentary, Reality & Lifestyle, Talk & Panel, Kids & Animation, Action & Adventure, War & History).
+Open **Discover**, choose **Series**, then pick a catalog from the dropdown: **BBC iPlayer**, **ITVX**, **Channel 4** or **U&Dave**. Each one has a genre filter (Crime & Mystery, Drama, Comedy, Soaps, Sci-Fi & Fantasy, Documentary, Reality & Lifestyle, Talk & Panel, Kids & Animation, Action & Adventure, War & History). From mid-November to 6 January there is also a **Christmas** genre at the top: the platform's own Christmas picks (BBC iPlayer, U&Dave) plus every show with a Christmas special, with the Christmas episodes named in the side panel.
 
 Posters, descriptions and episodes come from Stremio's built-in Cinemeta and your own stream addons. This addon only lists the shows.
 
