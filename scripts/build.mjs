@@ -49,7 +49,7 @@ const imdbOf = async (tmdbId) => {
 };
 
 const write = (rel, obj) => { const f = path.join(ROOT, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(obj)); };
-fs.rmSync(path.join(ROOT, 'catalog'), { recursive: true, force: true });
+for (const dir of ['catalog', 'meta']) fs.rmSync(path.join(ROOT, dir), { recursive: true, force: true });
 
 // ---- Sources -------------------------------------------------------------------------------------------------------------------
 // BBC iPlayer, Channel 4 and U&Dave: read each platform's own A-Z / all-shows pages, so the list matches what the website shows.
@@ -127,8 +127,9 @@ async function viaTMDB(svc) {
 const EXTRAS = { itvx: ['Coronation Street'] };
 
 // ---- Christmas -----------------------------------------------------------------------------------------------------------------
-// A "Christmas" genre in each catalog, only from mid-November to 6 January. A show gets it when the platform's own Christmas
-// collection lists it (BBC iPlayer, U&Dave) or when its TMDB specials include a Christmas episode (all four services).
+// A "Christmas" genre in each catalog, only from mid-November to 6 January. Its items open this addon's own show page that lists
+// only the Christmas episodes (from Cinemeta, so stream addons get the usual tt:season:episode ids). An episode counts when its
+// name says Christmas, it aired 24-26 December, or the platform's own Christmas page lists it (BBC iPlayer, U&Dave).
 const XMAS = /christmas|xmas|festive/i;
 const now = new Date(), mon = now.getUTCMonth(), day = now.getUTCDate();
 const IN_SEASON = (mon === 10 && day >= 15) || mon === 11 || (mon === 0 && day <= 6);
@@ -158,7 +159,7 @@ async function xmasU() {
   return out;
 }
 const xmasSources = { bbc: xmasBBC, udave: xmasU };
-const xmasBy = {};                                          // service id -> Map(TMDB id -> Christmas episode names)
+const xmasEps = new Map();                                  // TMDB id -> episode names on a platform's Christmas page
 
 const sources = { bbc: scrapeBBC, ch4: scrapeC4, udave: scrapeU };
 const perService = {};
@@ -178,15 +179,16 @@ for (const svc of SERVICES) {
     if (h && !shows.some((x) => x.id === h.id)) shows.push(h); else if (!h) console.log(`EXTRAS: could not find "${t}" on TMDB`);
   }
   if (IN_SEASON && xmasSources[svc.id]) {
-    // shortcut: a failed Christmas scrape only logs, so the weekly build still ships; the genre then relies on TMDB specials
+    // shortcut: a failed Christmas scrape only logs, so the weekly build still ships; the genre then relies on names and dates
     const items = await xmasSources[svc.id]().catch((e) => (console.log(`${svc.name} Christmas: ${e.message}`), []));
     const hits = await pool(items, 8, (it) => resolveTitle(it.title));
-    const found = (xmasBy[svc.id] = new Map());
+    const found = new Set();
     items.forEach((it, i) => {
       const h = hits[i]; if (!h) return;
+      found.add(h.id);
       if (!shows.some((x) => x.id === h.id)) shows.push(h);       // on the platform's Christmas page, so it is on the platform
-      if (!found.has(h.id)) found.set(h.id, []);
-      if (it.episode && norm(it.episode) !== norm(h.name)) found.get(h.id).push(it.episode);
+      if (!xmasEps.has(h.id)) xmasEps.set(h.id, new Set());
+      if (it.episode) xmasEps.get(h.id).add(norm(it.episode));
     });
     console.log(`${svc.name} Christmas: ${items.length} items, ${found.size} shows matched`);
   }
@@ -198,7 +200,7 @@ const everything = [...canon.values()];
 await pool(everything, 8, async (s) => { s.imdb = await imdbOf(s.id); });
 // newest episode first: shows still on air come before ones that ended long ago
 await pool(everything, 8, async (s) => {
-  const d = await api(`/tv/${s.id}?language=en-GB${IN_SEASON ? '&append_to_response=season/0' : ''}`);
+  const d = await api(`/tv/${s.id}?language=en-GB`);
   if (!d) {                                                // gone from TMDB: drop it now, re-search the title next run
     console.log(`TMDB: show ${s.id} "${s.name}" no longer exists, skipped`);
     s.imdb = null;
@@ -206,9 +208,30 @@ await pool(everything, 8, async (s) => {
     return;
   }
   s.latest = [d.last_episode_to_air?.air_date, d.last_air_date, d.first_air_date].filter(Boolean).sort().pop() || '';
-  s.xmasSpecials = (d['season/0']?.episodes || []).filter((e) => XMAS.test(e.name)).map((e) => `Specials ${e.episode_number}: ${e.name}`);
 });
 fs.writeFileSync(titleFile, JSON.stringify(titleCache));
+
+// Christmas episodes of every show, from Cinemeta (the episode list Stremio itself shows)
+const isXmasEp = (s, v) => {
+  const n = norm(v.name || v.title || ''), date = (v.released || '').slice(5, 10);
+  const listed = xmasEps.get(s.id);
+  return XMAS.test(s.name) || XMAS.test(v.name || v.title || '') || ['12-24', '12-25', '12-26'].includes(date)
+    || (listed && n.length >= 6 && [...listed].some((l) => l === n || l.endsWith(' ' + n)));
+};
+if (IN_SEASON) await pool(everything.filter((s) => s.imdb), 8, async (s) => {
+  const html = await page(`https://v3-cinemeta.strem.io/meta/series/${s.imdb}.json`);
+  let m; try { m = JSON.parse(html).meta; } catch { return; }
+  const today = now.toISOString();
+  const videos = (m?.videos || []).filter((v) => v.released && v.released <= today && isXmasEp(s, v))
+    .map(({ id, name, title, season, episode, released, thumbnail, overview }) => ({ id, title: title || name, season, episode, released, thumbnail, overview }));
+  if (!videos.length) return;
+  s.xmas = true;
+  write(`meta/series/ukxmas${s.imdb}.json`, { meta: {
+    id: 'ukxmas' + s.imdb, type: 'series', name: s.name, poster: m.poster, background: m.background, logo: m.logo,
+    description: 'Christmas episodes only. ' + (m.description || ''), releaseInfo: m.releaseInfo, videos,
+    behaviorHints: videos.length === 1 ? { defaultVideoId: videos[0].id } : undefined,   // one episode: straight to the streams
+  } });
+});
 
 // TMDB tags many shows with several genres (Jonathan Creek: Comedy + Crime + Drama). Keep the most specific ones so a detective show
 // is not listed under Comedy: Drama is only used when nothing else fits, and Comedy steps aside for Crime & Mystery.
@@ -225,7 +248,7 @@ for (const svc of SERVICES) {
   const shows = list.filter((s) => s.imdb).map((s) => ({
     meta: { id: s.imdb, type: 'series', name: s.name, releaseInfo: (s.first_air_date || '').slice(0, 4), poster: `https://images.metahub.space/poster/medium/${s.imdb}/img` },
     genres: tidyGenres([...new Set((s.genre_ids || []).map((g) => CATEGORY[g]).filter(Boolean))]),
-    xmas: xmasBy[svc.id]?.has(s.id) || s.xmasSpecials?.length ? [...new Set([...(xmasBy[svc.id]?.get(s.id) || []), ...(s.xmasSpecials || [])])] : null,
+    xmas: s.xmas,
   }));
   const genres = Object.values(CATEGORY).filter((g, i, a) => a.indexOf(g) === i).filter((g) => shows.some((s) => s.genres.includes(g)));
   genres.forEach((g) => allGenres.add(g));
@@ -238,11 +261,11 @@ for (const svc of SERVICES) {
   };
   emit('', shows);
   for (const g of genres) emit('genre=' + g, shows.filter((s) => s.genres.includes(g)));
-  // Christmas goes first in the genre menu; the Discover side panel names the Christmas episodes, so they are easy to find in the show
+  // Christmas goes first in the genre menu; its items open the Christmas-only show page written above
   const xmasShows = shows.filter((s) => s.xmas);
   if (xmasShows.length) {
     genres.unshift('Christmas');
-    emit('genre=Christmas', xmasShows.map((s) => ({ meta: { ...s.meta, description: s.xmas.length ? 'Christmas episodes: ' + s.xmas.slice(0, 8).join(' · ') : undefined } })));
+    emit('genre=Christmas', xmasShows.map((s) => ({ meta: { ...s.meta, id: 'ukxmas' + s.meta.id } })));
   }
   // Stremio also requests /catalog/series/<id>.json for the plain list
   write(`catalog/series/${svc.id}.json`, { metas: shows.slice(0, PAGE).map((s) => s.meta) });
@@ -259,7 +282,7 @@ const manifest = {
   id: 'com.hertn.uktv', version: nextVersion(), name: "Hert's UK TV",
   description: 'UK-made shows streaming right now on BBC iPlayer, ITVX, Channel 4 and U&Dave, sorted by genre, newest episodes first. Updated weekly (last build ' + new Date().toISOString().slice(0, 10) + ').',
   behaviorHints: { configurable: true, configurationRequired: false },
-  resources: ['catalog'], types: ['series'], catalogs: manifestCatalogs, idPrefixes: ['tt'],
+  resources: ['catalog', { name: 'meta', types: ['series'], idPrefixes: ['ukxmas'] }], types: ['series'], catalogs: manifestCatalogs, idPrefixes: ['tt'],
   logo: 'https://hertn.github.io/uk-tv-list/icon.svg', background: undefined,
 };
 fs.writeFileSync(path.join(ROOT, 'manifest.json'), JSON.stringify(manifest, null, 1));
