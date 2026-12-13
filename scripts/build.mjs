@@ -243,8 +243,8 @@ const title = (show, label) => (!label ? show.name : (label.toLowerCase() + ':')
 const epItem = (show, v, label) => ({ id: show.imdb, type: 'series', name: title(show, label || epName(v)), releaseInfo: v.released.slice(0, 4),
   poster: poster(show.imdb), logo: logo(show.imdb), behaviorHints: { defaultVideoId: v.id },
   description: `${v.season ? `Series ${v.season}, episode ${v.episode}` : `Special ${v.episode}`}: "${epName(v)}", ${v.released > now.toISOString() ? 'on TV' : 'first shown'} ${aired(v)}.` + (v.overview ? '\n\n' + v.overview : '') });
-const showItem = async (show, label) => ({ id: show.imdb, type: 'series', name: title(show, label), poster: poster(show.imdb), logo: logo(show.imdb),
-  releaseInfo: (await metaOf(show.imdb)).releaseInfo, description: (label ? `Look for "${label}" in the episode list.\n\n` : '') + ((await metaOf(show.imdb)).description || '') });
+const showItem = async (show) => ({ id: show.imdb, type: 'series', name: show.name, poster: poster(show.imdb), logo: logo(show.imdb),
+  releaseInfo: (await metaOf(show.imdb)).releaseInfo, description: (await metaOf(show.imdb)).description });
 
 // one platform pick -> one catalog item (or null)
 async function pickToItem(p) {
@@ -266,8 +266,10 @@ async function pickToItem(p) {
   const near = p.aired ? eps.filter((v) => gap(v) <= 86400000).sort((a, b) => gap(a) - gap(b)) : [];
   // a date alone is trusted only when the episode names carry no title of their own (soaps: "25/12/2025 (1)", "Episode 12")
   const plain = (v) => XMAS.test(epName(v)) || /^(episode \d+|.*\d{1,2}(st|nd|rd|th)? dec(ember)?\b.*|\d{1,2}\/\d{1,2}\/\d{2,4}.*)$/i.test(epName(v));
-  const v = near.find(nameOk) || near.find(plain) || eps.find(nameOk);
-  return v ? epItem(show, v, tidyEp(episode)) : await showItem(show, tidyEp(episode));
+  // ...or when the platform's label has no title of its own ("1995 Christmas Special" is "Historical Pageant" in Cinemeta)
+  const bare = !norm(tidyEp(episode)).replace(/\b(\d+|christmas|xmas|festive|special|specials|episode|part|the)\b/g, '').trim();
+  const v = near.find(nameOk) || near.find(plain) || (bare && near[0]) || eps.find(nameOk);
+  return v ? epItem(show, v, tidyEp(episode)) : null;          // not in Stremio's episode list: no item rather than the whole show
 }
 
 const xmasItems = {};                                       // service id -> catalog items
