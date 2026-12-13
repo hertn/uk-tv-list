@@ -240,10 +240,12 @@ const logo = (imdb) => `https://images.metahub.space/logo/medium/${imdb}/img`;
 const aired = (v) => new Date(v.released).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 // "Gavin & Stacey" + "Gavin & Stacey: The Finale" -> "Gavin & Stacey: The Finale"
 const title = (show, label) => (!label ? show.name : (label.toLowerCase() + ':').startsWith(show.name.toLowerCase() + ':') ? label : `${show.name}: ${label}`);
-const epItem = (show, v, label) => ({ id: show.imdb, type: 'series', name: title(show, label || epName(v)), releaseInfo: v.released.slice(0, 4),
+const showOf = new WeakMap();                              // catalog item -> { imdb, name } of its show (not published)
+const epItem = (show, v, label) => remember(show, { id: show.imdb, type: 'series', name: title(show, label || epName(v)), releaseInfo: v.released.slice(0, 4),
   poster: poster(show.imdb), logo: logo(show.imdb), behaviorHints: { defaultVideoId: v.id },
   description: `${v.season ? `Series ${v.season}, episode ${v.episode}` : `Special ${v.episode}`}: "${epName(v)}", ${v.released > now.toISOString() ? 'on TV' : 'first shown'} ${aired(v)}.` + (v.overview ? '\n\n' + v.overview : '') });
-const showItem = async (show) => ({ id: show.imdb, type: 'series', name: show.name, poster: poster(show.imdb), logo: logo(show.imdb),
+const remember = (show, item) => (showOf.set(item, show), item);
+const showItem = async (show) => remember(show, { id: show.imdb, type: 'series', name: show.name, poster: poster(show.imdb), logo: logo(show.imdb),
   releaseInfo: (await metaOf(show.imdb)).releaseInfo, description: (await metaOf(show.imdb)).description });
 
 // one platform pick -> one catalog item (or null)
@@ -272,14 +274,25 @@ async function pickToItem(p) {
   return v ? epItem(show, v, tidyEp(episode)) : null;          // not in Stremio's episode list: no item rather than the whole show
 }
 
+// a show's Christmas episodes: named Christmas, or a special (season 0) first shown 24-26 December; aired ones only
+const isXmasEp = (v) => v.released <= now.toISOString() && (XMAS.test(epName(v)) || (v.season === 0 && /-12-2[456]/.test(v.released)));
 const xmasItems = {};                                       // service id -> catalog items
 if (IN_SEASON) for (const svc of SERVICES) {
   let items;
-  if (xmasPicks[svc.id]) items = await pool(xmasPicks[svc.id], 8, pickToItem);
+  if (xmasPicks[svc.id]) {
+    // the platform's picks in its order; right after a show's last pick, that show's other Christmas episodes (the platform
+    // often names one Keeping Up Appearances special and not the other three)
+    const picked = (await pool(xmasPicks[svc.id], 8, pickToItem)).filter(Boolean);
+    const lastOf = new Map(); picked.forEach((it, i) => it.type === 'series' && lastOf.set(it.id, i));
+    const shows = new Map(picked.filter((it) => showOf.has(it)).map((it) => [it.id, showOf.get(it)]));
+    const more = new Map(await pool([...shows.values()], 8, async (sh) => [sh.imdb, (await episodesOf(sh.imdb)).filter(isXmasEp)
+      .sort((a, b) => b.released.localeCompare(a.released)).slice(0, 12).map((v) => epItem(sh, v))]));   // newest 12: University Challenge has 170
+    items = picked.flatMap((it, i) => (lastOf.get(it.id) === i ? [it, ...(more.get(it.id) || [])] : [it]));
+  }
   else {
     // no readable Christmas page: Christmas-named episodes of the service's shows, newest first, then its Christmas films
     const eps = await pool(perService[svc.id].filter((s) => s.imdb), 8, async (s) =>
-      (await episodesOf(s.imdb)).filter((v) => v.released <= now.toISOString() && XMAS.test(epName(v))).map((v) => ({ v, item: epItem(s, v) })));
+      (await episodesOf(s.imdb)).filter(isXmasEp).map((v) => ({ v, item: epItem(s, v) })));
     items = eps.flat().sort((a, b) => b.v.released.localeCompare(a.v.released)).map((x) => x.item);
     const base = `/discover/movie?watch_region=GB&with_watch_providers=${svc.providers.join('|')}&with_keywords=207317&sort_by=popularity.desc&language=en-GB`;   // 207317 = TMDB keyword "christmas"
     for (let pg = 1, total = 1; pg <= Math.min(total, 5); pg++) {
