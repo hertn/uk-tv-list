@@ -1,6 +1,6 @@
 {
  "id": "com.hertn.uktv",
- "version": "1.2.13",
+ "version": "1.2.14",
  "name": "Hert's UK TV",
  "description": "UK-made shows streaming right now on BBC iPlayer, ITVX, Channel 4 and U&Dave, sorted by genre, newest episodes first. Updated weekly (last build 2026-12-13).",
  "behaviorHints": {
