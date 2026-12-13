@@ -237,18 +237,10 @@ const poster = (imdb) => `https://images.metahub.space/poster/medium/${imdb}/img
 const filmItem = (f) => ({ id: f.imdb, type: 'movie', name: f.name, releaseInfo: f.year, poster: poster(f.imdb) });
 // The Discover side panel shows name, logo, year and description: say which episode it is and what happens in it
 const logo = (imdb) => `https://images.metahub.space/logo/medium/${imdb}/img`;
-const aired = (v) => new Date(v.released).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-// "Gavin & Stacey" + "Gavin & Stacey: The Finale" -> "Gavin & Stacey: The Finale"
-const title = (show, label) => (!label ? show.name : (label.toLowerCase() + ':').startsWith(show.name.toLowerCase() + ':') ? label : `${show.name}: ${label}`);
-const showOf = new WeakMap();                              // catalog item -> { imdb, name } of its show (not published)
-const epItem = (show, v, label) => remember(show, { id: show.imdb, type: 'series', name: title(show, label || epName(v)), releaseInfo: v.released.slice(0, 4),
-  poster: poster(show.imdb), logo: logo(show.imdb), behaviorHints: { defaultVideoId: v.id },
-  description: `${v.season ? `Series ${v.season}, episode ${v.episode}` : `Special ${v.episode}`}: "${epName(v)}", ${v.released > now.toISOString() ? 'on TV' : 'first shown'} ${aired(v)}.` + (v.overview ? '\n\n' + v.overview : '') });
-const remember = (show, item) => (showOf.set(item, show), item);
-const showItem = async (show) => remember(show, { id: show.imdb, type: 'series', name: show.name, poster: poster(show.imdb), logo: logo(show.imdb),
+const showItem = async (show) => ({ id: show.imdb, type: 'series', name: show.name, poster: poster(show.imdb), logo: logo(show.imdb),
   releaseInfo: (await metaOf(show.imdb)).releaseInfo, description: (await metaOf(show.imdb)).description });
 
-// one platform pick -> one catalog item (or null)
+// one platform pick -> a film item, { show } (a whole series), { show, video } (one episode), or null
 async function pickToItem(p) {
   if (p.film) { const f = await resolveFilm(p.title, p.year); return f && filmItem(f); }
   let show = (p.full && (await resolveTitle(p.full))) || null, episode = show ? '' : p.episode;
@@ -260,7 +252,7 @@ async function pickToItem(p) {
   show = { name: show.name, imdb: await imdbOf(show.id) };
   if (!show.imdb) return null;
   // iPlayer's drama rows point at a whole series through its first episode ("Dickensian: Episode 1"): that is the whole show
-  if (!episode || /^(episode|chapter|part) (1|one)$/i.test(tidyEp(episode))) return showItem(show);
+  if (!episode || /^(episode|chapter|part) (1|one)$/i.test(tidyEp(episode))) return { show };
   const eps = await episodesOf(show.imdb), want = norm(tidyEp(episode));
   const nameOk = (v) => { const n = norm(epName(v)); return n.length >= 4 && (want === n || want.endsWith(' ' + n) || n.endsWith(' ' + want)); };
   // aired the same day (or a day off, time zones), closest first; the name decides between a show's several episodes that day
@@ -271,29 +263,39 @@ async function pickToItem(p) {
   // ...or when the platform's label has no title of its own ("1995 Christmas Special" is "Historical Pageant" in Cinemeta)
   const bare = !norm(tidyEp(episode)).replace(/\b(\d+|christmas|xmas|festive|special|specials|episode|part|the)\b/g, '').trim();
   const v = near.find(nameOk) || near.find(plain) || (bare && near[0]) || eps.find(nameOk);
-  return v ? epItem(show, v, tidyEp(episode)) : null;          // not in Stremio's episode list: no item rather than the whole show
+  return v ? { show, video: v } : null;                        // not in Stremio's episode list: left out
 }
 
 // a show's Christmas episodes: named Christmas, or a special (season 0) first shown 24-26 December; aired ones only
 const isXmasEp = (v) => v.released <= now.toISOString() && (XMAS.test(epName(v)) || (v.season === 0 && /-12-2[456]/.test(v.released)));
-const xmasItems = {};                                       // service id -> catalog items
+// One tile per show ("ukxmas" + IMDb id). It opens this addon's own show page listing only the show's Christmas episodes, all of
+// them; the episode ids stay Cinemeta's tt:season:episode, so stream addons answer as usual. Films are plain film tiles.
+const xmasShows = new Map();                                // IMDb id -> { show, videos: Map(video id -> video) }, all services
+const addVideos = (show, videos) => {
+  if (!xmasShows.has(show.imdb)) xmasShows.set(show.imdb, { show, videos: new Map() });
+  for (const v of videos) xmasShows.get(show.imdb).videos.set(v.id, v);
+};
+const xmasItems = {};                                       // service id -> film items, plain show items and { xmasShow: imdb }
 if (IN_SEASON) for (const svc of SERVICES) {
-  let items;
+  let items = [];
+  const withEpisodes = async (show) => {                   // a show tile if it has Christmas episodes, else the plain show
+    addVideos(show, (await episodesOf(show.imdb)).filter(isXmasEp));
+    return xmasShows.get(show.imdb).videos.size ? { xmasShow: show.imdb } : await showItem(show);
+  };
   if (xmasPicks[svc.id]) {
-    // the platform's picks in its order; right after a show's last pick, that show's other Christmas episodes (the platform
-    // often names one Keeping Up Appearances special and not the other three)
+    // the platform's picks in its order, each show once, where it first appears
     const picked = (await pool(xmasPicks[svc.id], 8, pickToItem)).filter(Boolean);
-    const lastOf = new Map(); picked.forEach((it, i) => it.type === 'series' && lastOf.set(it.id, i));
-    const shows = new Map(picked.filter((it) => showOf.has(it)).map((it) => [it.id, showOf.get(it)]));
-    const more = new Map(await pool([...shows.values()], 8, async (sh) => [sh.imdb, (await episodesOf(sh.imdb)).filter(isXmasEp)
-      .sort((a, b) => b.released.localeCompare(a.released)).slice(0, 12).map((v) => epItem(sh, v))]));   // newest 12: University Challenge has 170
-    items = picked.flatMap((it, i) => (lastOf.get(it.id) === i ? [it, ...(more.get(it.id) || [])] : [it]));
-  }
-  else {
-    // no readable Christmas page: Christmas-named episodes of the service's shows, newest first, then its Christmas films
-    const eps = await pool(perService[svc.id].filter((s) => s.imdb), 8, async (s) =>
-      (await episodesOf(s.imdb)).filter(isXmasEp).map((v) => ({ v, item: epItem(s, v) })));
-    items = eps.flat().sort((a, b) => b.v.released.localeCompare(a.v.released)).map((x) => x.item);
+    for (const p of picked) if (p.video) addVideos(p.show, [p.video]);
+    items = await pool(picked, 8, (p) => (p.show ? withEpisodes(p.show) : p));
+  } else {
+    // no readable Christmas page: the service's shows that have Christmas episodes, newest Christmas first, then its Christmas films
+    const tiles = await pool(perService[svc.id].filter((s) => s.imdb), 8, async (s) => {
+      const vs = (await episodesOf(s.imdb)).filter(isXmasEp);
+      if (!vs.length) return null;
+      addVideos({ name: s.name, imdb: s.imdb }, vs);
+      return { xmasShow: s.imdb, newest: vs.map((v) => v.released).sort().pop() };
+    });
+    items = tiles.filter(Boolean).sort((a, b) => b.newest.localeCompare(a.newest)).map(({ xmasShow }) => ({ xmasShow }));
     const base = `/discover/movie?watch_region=GB&with_watch_providers=${svc.providers.join('|')}&with_keywords=207317&sort_by=popularity.desc&language=en-GB`;   // 207317 = TMDB keyword "christmas"
     for (let pg = 1, total = 1; pg <= Math.min(total, 5); pg++) {
       const d = await api(base + '&page=' + pg); total = d?.total_pages || 0;
@@ -301,12 +303,29 @@ if (IN_SEASON) for (const svc of SERVICES) {
       items.push(...films);
     }
   }
-  const seen = new Set();
-  xmasItems[svc.id] = items.filter((it) => it && !seen.has(it.behaviorHints?.defaultVideoId || it.id) && seen.add(it.behaviorHints?.defaultVideoId || it.id));
+  const seen = new Set(), key = (it) => it.xmasShow ? 'x' + it.xmasShow : it.id;
+  xmasItems[svc.id] = items.filter((it) => it && !seen.has(key(it)) && seen.add(key(it)));
   await pool(xmasItems[svc.id].filter((it) => it.type === 'movie'), 8, async (it) => {      // film blurb for the side panel
     try { const m = JSON.parse(await page(`https://v3-cinemeta.strem.io/meta/movie/${it.id}.json`)).meta; it.description = m?.description; it.logo = logo(it.id); } catch {}
   });
-  console.log(`${svc.name} Christmas: ${xmasItems[svc.id].length} items`);
+}
+// write each show's Christmas page, and turn the { xmasShow } placeholders into tiles
+const xmasTile = new Map();
+for (const [imdb, { show, videos }] of xmasShows) {
+  if (!videos.size) continue;
+  const m = await metaOf(imdb);
+  const list = [...videos.values()].sort((a, b) => a.released.localeCompare(b.released))
+    .map(({ id, season, episode, released, thumbnail, overview, ...v }) => ({ id, title: epName(v), season, episode, released, thumbnail, overview }));
+  const names = list.slice().reverse().map((v) => `${v.title} (${v.released.slice(0, 4)})`);
+  const description = `${list.length} Christmas episode${list.length > 1 ? 's' : ''}: ${names.slice(0, 6).join(', ')}${names.length > 6 ? ' and more' : ''}.`;
+  const id = 'ukxmas' + imdb;
+  write(`meta/series/${id}.json`, { meta: { id, type: 'series', name: show.name, poster: poster(imdb), logo: logo(imdb), background: m.background,
+    releaseInfo: m.releaseInfo, description: description + (m.description ? '\n\n' + m.description : ''), videos: list } });
+  xmasTile.set(imdb, { id, type: 'series', name: show.name, poster: poster(imdb), logo: logo(imdb), releaseInfo: list.at(-1).released.slice(0, 4), description });
+}
+for (const svc of SERVICES) {
+  xmasItems[svc.id] = (xmasItems[svc.id] || []).map((it) => (it.xmasShow ? xmasTile.get(it.xmasShow) : it)).filter(Boolean);
+  if (IN_SEASON) console.log(`${svc.name} Christmas: ${xmasItems[svc.id].length} items`);
 }
 fs.writeFileSync(titleFile, JSON.stringify(titleCache));
 
@@ -355,7 +374,7 @@ const manifest = {
   id: 'com.hertn.uktv', version: nextVersion(), name: "Hert's UK TV",
   description: 'UK-made shows streaming right now on BBC iPlayer, ITVX, Channel 4 and U&Dave, sorted by genre, newest episodes first. Updated weekly (last build ' + new Date().toISOString().slice(0, 10) + ').',
   behaviorHints: { configurable: true, configurationRequired: false },
-  resources: ['catalog'], types: ['series'], catalogs: manifestCatalogs, idPrefixes: ['tt'],
+  resources: ['catalog', { name: 'meta', types: ['series'], idPrefixes: ['ukxmas'] }], types: ['series'], catalogs: manifestCatalogs, idPrefixes: ['tt'],
   logo: 'https://hertn.github.io/uk-tv-list/icon.svg', background: undefined,
 };
 fs.writeFileSync(path.join(ROOT, 'manifest.json'), JSON.stringify(manifest, null, 1));
