@@ -223,20 +223,28 @@ const resolveFilm = async (title, year) => {
 };
 // the episode list Stremio itself shows (Cinemeta)
 const cinemeta = new Map();
-const episodesOf = (imdb) => {
+const metaOf = (imdb) => {
   if (!cinemeta.has(imdb)) cinemeta.set(imdb, page(`https://v3-cinemeta.strem.io/meta/series/${imdb}.json`).then((t) => {
-    try { return (JSON.parse(t).meta?.videos || []).filter((v) => v.released); } catch { return []; }
+    try { return JSON.parse(t).meta || {}; } catch { return {}; }
   }));
   return cinemeta.get(imdb);
 };
+const episodesOf = async (imdb) => ((await metaOf(imdb)).videos || []).filter((v) => v.released);
 const epName = (v) => v.name || v.title || '';
 // "Series 5: 4. Christmas Special" -> "Christmas Special"
 const tidyEp = (t) => t.replace(/^[^:]*: \d+\. /, '').replace(/^Series [^:]*: /, '');
 const poster = (imdb) => `https://images.metahub.space/poster/medium/${imdb}/img`;
 const filmItem = (f) => ({ id: f.imdb, type: 'movie', name: f.name, releaseInfo: f.year, poster: poster(f.imdb) });
-const epItem = (show, v, label) => ({ id: show.imdb, type: 'series', name: `${show.name}: ${label || epName(v)}`, releaseInfo: v.released.slice(0, 4),
-  poster: poster(show.imdb), behaviorHints: { defaultVideoId: v.id } });
-const showItem = (show, label) => ({ id: show.imdb, type: 'series', name: label ? `${show.name}: ${label}` : show.name, poster: poster(show.imdb) });
+// The Discover side panel shows name, logo, year and description: say which episode it is and what happens in it
+const logo = (imdb) => `https://images.metahub.space/logo/medium/${imdb}/img`;
+const aired = (v) => new Date(v.released).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+// "Gavin & Stacey" + "Gavin & Stacey: The Finale" -> "Gavin & Stacey: The Finale"
+const title = (show, label) => (!label ? show.name : (label.toLowerCase() + ':').startsWith(show.name.toLowerCase() + ':') ? label : `${show.name}: ${label}`);
+const epItem = (show, v, label) => ({ id: show.imdb, type: 'series', name: title(show, label || epName(v)), releaseInfo: v.released.slice(0, 4),
+  poster: poster(show.imdb), logo: logo(show.imdb), behaviorHints: { defaultVideoId: v.id },
+  description: `${v.season ? `Series ${v.season}, episode ${v.episode}` : `Special ${v.episode}`}: "${epName(v)}", ${v.released > now.toISOString() ? 'on TV' : 'first shown'} ${aired(v)}.` + (v.overview ? '\n\n' + v.overview : '') });
+const showItem = async (show, label) => ({ id: show.imdb, type: 'series', name: title(show, label), poster: poster(show.imdb), logo: logo(show.imdb),
+  releaseInfo: (await metaOf(show.imdb)).releaseInfo, description: (label ? `Look for "${label}" in the episode list.\n\n` : '') + ((await metaOf(show.imdb)).description || '') });
 
 // one platform pick -> one catalog item (or null)
 async function pickToItem(p) {
@@ -249,7 +257,8 @@ async function pickToItem(p) {
   }
   show = { name: show.name, imdb: await imdbOf(show.id) };
   if (!show.imdb) return null;
-  if (!episode) return showItem(show);
+  // iPlayer's drama rows point at a whole series through its first episode ("Dickensian: Episode 1"): that is the whole show
+  if (!episode || /^(episode|chapter|part) (1|one)$/i.test(tidyEp(episode))) return showItem(show);
   const eps = await episodesOf(show.imdb), want = norm(tidyEp(episode));
   const nameOk = (v) => { const n = norm(epName(v)); return n.length >= 4 && (want === n || want.endsWith(' ' + n) || n.endsWith(' ' + want)); };
   // aired the same day (or a day off, time zones), closest first; the name decides between a show's several episodes that day
@@ -258,7 +267,7 @@ async function pickToItem(p) {
   // a date alone is trusted only when the episode names carry no title of their own (soaps: "25/12/2025 (1)", "Episode 12")
   const plain = (v) => XMAS.test(epName(v)) || /^(episode \d+|.*\d{1,2}(st|nd|rd|th)? dec(ember)?\b.*|\d{1,2}\/\d{1,2}\/\d{2,4}.*)$/i.test(epName(v));
   const v = near.find(nameOk) || near.find(plain) || eps.find(nameOk);
-  return v ? epItem(show, v, tidyEp(episode)) : showItem(show, tidyEp(episode));
+  return v ? epItem(show, v, tidyEp(episode)) : await showItem(show, tidyEp(episode));
 }
 
 const xmasItems = {};                                       // service id -> catalog items
@@ -279,6 +288,9 @@ if (IN_SEASON) for (const svc of SERVICES) {
   }
   const seen = new Set();
   xmasItems[svc.id] = items.filter((it) => it && !seen.has(it.behaviorHints?.defaultVideoId || it.id) && seen.add(it.behaviorHints?.defaultVideoId || it.id));
+  await pool(xmasItems[svc.id].filter((it) => it.type === 'movie'), 8, async (it) => {      // film blurb for the side panel
+    try { const m = JSON.parse(await page(`https://v3-cinemeta.strem.io/meta/movie/${it.id}.json`)).meta; it.description = m?.description; it.logo = logo(it.id); } catch {}
+  });
   console.log(`${svc.name} Christmas: ${xmasItems[svc.id].length} items`);
 }
 fs.writeFileSync(titleFile, JSON.stringify(titleCache));
