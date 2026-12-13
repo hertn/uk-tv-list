@@ -337,7 +337,7 @@ const tidyGenres = (g) => {
   return g;
 };
 
-const manifestCatalogs = [], allGenres = new Set(), report = [];
+const manifestCatalogs = [], filmCatalogs = [], allGenres = new Set(), report = [];
 for (const svc of SERVICES) {
   const list = perService[svc.id];
   list.sort((a, b) => (b.latest || '').localeCompare(a.latest || '') || b.popularity - a.popularity);
@@ -357,12 +357,18 @@ for (const svc of SERVICES) {
   emit('', shows);
   for (const g of genres) emit('genre=' + g, shows.filter((s) => s.genres.includes(g)));
   // Christmas goes first in the genre menu: single episodes and films, in the platform's own order
-  const xmas = xmasItems[svc.id] || [];
+  const xmas = (xmasItems[svc.id] || []).filter((m) => m.type === 'series');
   if (xmas.length) { genres.unshift('Christmas'); emit('genre=Christmas', xmas.map((meta) => ({ meta }))); }
   // Stremio also requests /catalog/series/<id>.json for the plain list
   write(`catalog/series/${svc.id}.json`, { metas: shows.slice(0, PAGE).map((s) => s.meta) });
   manifestCatalogs.push({ type: 'series', id: svc.id, name: svc.name, extra: [{ name: 'genre', options: genres, isRequired: false }, { name: 'skip', isRequired: false }], genres, extraSupported: ['genre', 'skip'] });
-  report.push(`${svc.name}: ${shows.length} shows, ${xmas.length} Christmas items (${list.length - shows.length} without an IMDb id skipped)`);
+  // Christmas films go in a Movies catalog of the same name (Discover > Movies > BBC iPlayer > Christmas), never among the series
+  const films = (xmasItems[svc.id] || []).filter((m) => m.type === 'movie');
+  if (films.length) {
+    for (const f of [`catalog/movie/${svc.id}.json`, `catalog/movie/${svc.id}/genre=Christmas.json`]) write(f, { metas: films });
+    filmCatalogs.push({ type: 'movie', id: svc.id, name: svc.name, extra: [{ name: 'genre', options: ['Christmas'], isRequired: false }], genres: ['Christmas'], extraSupported: ['genre'] });
+  }
+  report.push(`${svc.name}: ${shows.length} shows, ${xmas.length} Christmas shows, ${films.length} Christmas films (${list.length - shows.length} without an IMDb id skipped)`);
 }
 fs.writeFileSync(cacheFile, JSON.stringify(cache, null, 0));
 // 1.2.x: the patch number goes up by one on every build, so Stremio never keeps serving a cached manifest
@@ -374,7 +380,7 @@ const manifest = {
   id: 'com.hertn.uktv', version: nextVersion(), name: "Hert's UK TV",
   description: 'UK-made shows streaming right now on BBC iPlayer, ITVX, Channel 4 and U&Dave, sorted by genre, newest episodes first. Updated weekly (last build ' + new Date().toISOString().slice(0, 10) + ').',
   behaviorHints: { configurable: true, configurationRequired: false },
-  resources: ['catalog', { name: 'meta', types: ['series'], idPrefixes: ['ukxmas'] }], types: ['series'], catalogs: manifestCatalogs, idPrefixes: ['tt'],
+  resources: ['catalog', { name: 'meta', types: ['series'], idPrefixes: ['ukxmas'] }], types: filmCatalogs.length ? ['series', 'movie'] : ['series'], catalogs: [...manifestCatalogs, ...filmCatalogs], idPrefixes: ['tt'],
   logo: 'https://hertn.github.io/uk-tv-list/icon.svg', background: undefined,
 };
 fs.writeFileSync(path.join(ROOT, 'manifest.json'), JSON.stringify(manifest, null, 1));

@@ -149,7 +149,7 @@ footer.wrap{border-top:1px solid var(--line);margin-top:40px;padding-top:28px;pa
     let cat = cats[0], genre = genresOf(cat)[0], metas = [], shown = 0;
     const render = async () => {
       box.innerHTML = `<section>
-        ${cats.length > 1 ? `<div class="chips" role="group" aria-label="Service">${cats.map((c, i) => `<button class="chip" data-cat="${i}" aria-pressed="${c === cat}">${esc(c.name)}</button>`).join('')}</div>` : ''}
+        ${cats.length > 1 ? `<div class="chips" role="group" aria-label="Service">${cats.map((c, i) => `<button class="chip" data-cat="${i}" aria-pressed="${c === cat}">${esc(c.type === 'movie' ? c.name + ' films' : c.name)}</button>`).join('')}</div>` : ''}
         <div class="chips" role="group" aria-label="Genre">${genresOf(cat).map(g => `<button class="chip" data-genre="${esc(g)}" aria-pressed="${g === genre}">${esc(g)}</button>`).join('')}</div>
         <h2>${esc(cats.length > 1 ? cat.name + ': ' + genre : genre)}<span class="count" id="cnt"></span></h2>
         <ul class="grid" id="g"></ul><button class="btn more" id="more" hidden>Show more</button></section>`;
