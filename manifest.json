@@ -1,6 +1,6 @@
 {
  "id": "com.hertn.uktv",
- "version": "1.2.17",
+ "version": "1.2.18",
  "name": "Hert's UK TV",
  "description": "UK-made shows streaming right now on BBC iPlayer, ITVX, Channel 4 and U&Dave, sorted by genre, newest episodes first. Updated weekly (last build 2026-12-13).",
  "behaviorHints": {
@@ -20,7 +20,8 @@
   }
  ],
  "types": [
-  "series"
+  "series",
+  "movie"
  ],
  "catalogs": [
   {
@@ -207,6 +208,86 @@
    "extraSupported": [
     "genre",
     "skip"
+   ]
+  },
+  {
+   "type": "movie",
+   "id": "bbc",
+   "name": "BBC iPlayer",
+   "extra": [
+    {
+     "name": "genre",
+     "options": [
+      "Christmas"
+     ],
+     "isRequired": false
+    }
+   ],
+   "genres": [
+    "Christmas"
+   ],
+   "extraSupported": [
+    "genre"
+   ]
+  },
+  {
+   "type": "movie",
+   "id": "itvx",
+   "name": "ITVX",
+   "extra": [
+    {
+     "name": "genre",
+     "options": [
+      "Christmas"
+     ],
+     "isRequired": false
+    }
+   ],
+   "genres": [
+    "Christmas"
+   ],
+   "extraSupported": [
+    "genre"
+   ]
+  },
+  {
+   "type": "movie",
+   "id": "ch4",
+   "name": "Channel 4",
+   "extra": [
+    {
+     "name": "genre",
+     "options": [
+      "Christmas"
+     ],
+     "isRequired": false
+    }
+   ],
+   "genres": [
+    "Christmas"
+   ],
+   "extraSupported": [
+    "genre"
+   ]
+  },
+  {
+   "type": "movie",
+   "id": "udave",
+   "name": "U&Dave",
+   "extra": [
+    {
+     "name": "genre",
+     "options": [
+      "Christmas"
+     ],
+     "isRequired": false
+    }
+   ],
+   "genres": [
+    "Christmas"
+   ],
+   "extraSupported": [
+    "genre"
    ]
   }
  ],
