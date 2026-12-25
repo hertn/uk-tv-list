@@ -2,6 +2,7 @@
 // Needs the env var TMDB_TOKEN (a TMDB "API Read Access Token"). Run: node scripts/build.mjs
 import fs from 'node:fs';
 import path from 'node:path';
+import { christmasCatalog } from './christmas-genres.mjs';
 
 const TOKEN = process.env.TMDB_TOKEN;
 if (!TOKEN) { console.error('Set TMDB_TOKEN to your TMDB API Read Access Token'); process.exit(1); }
@@ -384,4 +385,5 @@ const manifest = {
   logo: 'https://hertn.github.io/uk-tv-list/icon.svg', background: undefined,
 };
 fs.writeFileSync(path.join(ROOT, 'manifest.json'), JSON.stringify(manifest, null, 1));
+await christmasCatalog();
 console.log(report.join('\n'));
